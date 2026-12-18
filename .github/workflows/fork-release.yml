@@ -1,9 +1,6 @@
 name: Fork Release
 
 on:
-  schedule:
-    - cron: '23 */6 * * *'
-    - cron: '37 4 1 * *'
   workflow_dispatch:
 
 permissions: {}
@@ -13,18 +10,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Official releases can be more than 60 days apart. Refresh the schedule
-  # once a month without adding keepalive commits to the release branch.
-  keepalive:
-    if: github.repository == 'moonfruit/btop' && github.event.schedule == '37 4 1 * *'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/fork-release.yml/enable"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   release:
     if: github.repository == 'moonfruit/btop' && github.ref == 'refs/heads/moonfruit'
     runs-on: ubuntu-24.04
@@ -55,7 +40,7 @@ jobs:
             git merge-base --is-ancestor "$last" HEAD
             previous=${last%-moonfruit*}
             if [[ $previous == "$base" ]]; then
-              if [[ $GITHUB_EVENT_NAME == schedule || $(git rev-parse "$last^{commit}") == "$(git rev-parse HEAD)" ]]; then
+              if [[ $(git rev-parse "$last^{commit}") == "$(git rev-parse HEAD)" ]]; then
                 echo "Already released $last"
                 exit 0
               fi
