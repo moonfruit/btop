@@ -1,0 +1,107 @@
+name: Fork Release
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+    - cron: '37 4 1 * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  # Official releases can be more than 60 days apart. Refresh the schedule
+  # once a month without adding keepalive commits to the release branch.
+  keepalive:
+    if: github.repository == 'moonfruit/btop' && github.event.schedule == '37 4 1 * *'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/fork-release.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  release:
+    if: github.repository == 'moonfruit/btop' && github.ref == 'refs/heads/moonfruit'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: moonfruit
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the latest official release
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(gh api repos/aristocratos/btop/releases/latest --jq .tag_name)
+          [[ $base =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected release tag"; exit 1; }
+          tag="$base-moonfruit"
+          last=$(git for-each-ref --sort=-version:refname --count=1 --format='%(refname:strip=2)' 'refs/tags/v*-moonfruit*')
+          if [[ -n $last ]]; then
+            [[ $last =~ ^v[0-9]+\.[0-9]+\.[0-9]+-moonfruit(\.([1-9][0-9]*))?$ ]] || exit 1
+            revision=${BASH_REMATCH[2]:-0}
+            git merge-base --is-ancestor "$last" HEAD
+            previous=${last%-moonfruit*}
+            if [[ $previous == "$base" ]]; then
+              if [[ $GITHUB_EVENT_NAME == schedule || $(git rev-parse "$last^{commit}") == "$(git rev-parse HEAD)" ]]; then
+                echo "Already released $last"
+                exit 0
+              fi
+              tag="$tag.$((revision + 1))"
+            elif [[ $(printf '%s\n' "$previous" "$base" | sort -V | tail -1) != "$base" ]]; then
+              echo "::error::Refusing to go back from $previous to $base"
+              exit 1
+            fi
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Merge the official tag
+        if: steps.version.outputs.tag
+        env:
+          BASE: ${{ steps.version.outputs.base }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/aristocratos/btop.git "refs/tags/$BASE"
+          commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if ! git merge-base --is-ancestor "$commit" HEAD; then
+            git merge --no-ff --no-commit "$commit" || git rev-parse --verify MERGE_HEAD
+            # Resolve even modify/delete conflicts before restoring fork workflows.
+            # GITHUB_TOKEN cannot update workflow files.
+            git add -A -- .github/workflows
+            git restore --source=HEAD --staged --worktree -- .github/workflows
+            git diff --cached --exit-code HEAD -- .github/workflows
+            git commit -m "Merge aristocratos/btop $BASE into moonfruit"
+          fi
+
+      - name: Build and test
+        if: steps.version.outputs.tag
+        env:
+          CXX: g++-14
+        run: |
+          cmake -B build -DBTOP_GPU=OFF -DBUILD_TESTING=ON
+          cmake --build build --parallel 3 --target btop btop_test
+          ctest --test-dir build --output-on-failure
+
+      - name: Publish branch and source tag together
+        if: steps.version.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git tag -a "$TAG" -m "$TAG"
+          gh auth setup-git
+          git push --atomic origin HEAD:refs/heads/moonfruit "refs/tags/$TAG"
