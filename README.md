@@ -1491,6 +1491,7 @@ background_update = true
 custom_cpu_name = ""
 
 #* Optional filter for shown disks, should be full path of a mountpoint, separate multiple values with whitespace " ".
+#* ? matches one character, * matches zero or more, and only ** can cross /. Example: /mnt/**/disk?
 #* Only disks matching the filter will be shown. Prepend exclude= to only show disks not matching the filter. Examples: disks_filter="/boot /home/user", disks_filter="exclude=/boot /home/user"
 disks_filter = ""
 
